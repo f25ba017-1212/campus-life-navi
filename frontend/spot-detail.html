@@ -1,506 +1,389 @@
-<!DOCTYPE html>
-<html lang="ja">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>施設詳細 - キャンパスライフNAVI</title>
-    <link rel="stylesheet" href="styles.css">
-    <script src="api-client.js"></script>
-    <style>
-        .breadcrumb {
-            padding: 15px 0;
-            background: #f5f5f5;
+let isLoggedIn = false;
+let currentRating = 0;
+let currentSpotId = null;
+let currentUser = null;
+
+// ローカルストレージからユーザー情報を取得
+function loadUserFromStorage() {
+    const userData = localStorage.getItem('currentUser');
+    if (userData) {
+        currentUser = JSON.parse(userData);
+        isLoggedIn = true;
+    }
+}
+
+// 施設詳細をAPIから取得して表示
+async function loadSpotDetails() {
+    const urlParams = new URLSearchParams(window.location.search);
+    currentSpotId = urlParams.get('id');
+
+    if (!currentSpotId) {
+        alert('施設IDが指定されていません');
+        return;
+    }
+
+    // ログイン状態を確認してフォーム表示を制御
+    loadUserFromStorage();
+    if (isLoggedIn) {
+        document.getElementById('loginNotice').style.display = 'none';
+        document.getElementById('reviewForm').style.display = 'block';
+        if (currentUser) {
+            document.getElementById('reviewerName').value = currentUser.name;
+            document.getElementById('reviewerName').readOnly = true;
+        }
+    } else {
+        document.getElementById('loginNotice').style.display = 'block';
+        document.getElementById('reviewForm').style.display = 'none';
+    }
+
+    try {
+        // APIから施設データを取得
+        const spot = await apiClient.getCampusSpot(currentSpotId);
+
+        if (spot) {
+            // HTMLに施設情報を反映
+            document.getElementById('spotTitle').textContent = spot.spot_name;
+            document.getElementById('spotAddress').textContent = spot.address;
+            document.getElementById('spotAccess').textContent = spot.access;
+            document.getElementById('spotHours').textContent = spot.business_hours;
+            document.getElementById('spotPrice').textContent = spot.fee;
+            document.getElementById('spotMapLink').href = spot.map_url;
+            document.getElementById('spotDescription').innerHTML = `<p>${spot.description}</p>`;
+            document.title = `${spot.spot_name} - キャンパスライフNAVI`;
+
+            // 平均評価を表示
+            const fullStars = Math.floor(spot.avg_rating);
+            const hasHalfStar = spot.avg_rating % 1 >= 0.5;
+            const emptyStars = 5 - fullStars - (hasHalfStar ? 1 : 0);
+            const starsHtml = '★'.repeat(fullStars) + (hasHalfStar ? '☆' : '') + '☆'.repeat(emptyStars);
+            // バグ: toFixed(1)がないので小数点が多く表示される
+            const ratingText = spot.review_count > 0 ? `${starsHtml} ${spot.avg_rating} (${spot.review_count}件の口コミ)` : '評価なし';
+            document.getElementById('spotRating').textContent = ratingText;
+
+            // 画像を表示
+            const spotImage = document.getElementById('spotImage');
+
+            // 画像ごとのクレジット情報（画像はすべてこのアプリのために作ったものなので、いまは空）
+            const imageCredits = {};
+
+            const hasCredit = !!imageCredits[spot.spot_id];
+            const creditHtml = hasCredit
+                ? `<div style="margin-top: 8px; font-size: 0.85em; color: #666; text-align: right; display: block; clear: both;">${imageCredits[spot.spot_id]}</div>`
+                : '';
+
+            // クレジット表記がない場合は中央揃え、ある場合は上揃え
+            spotImage.style.alignItems = hasCredit ? 'flex-start' : 'center';
+
+            spotImage.innerHTML = `
+                <div style="width: 100%; text-align: center;">
+                    <img src="assets/images/spots/${spot.spot_id}.jpg"
+                         alt="${spot.spot_name}"
+                         onerror="this.src='assets/images/placeholders/no-image.png'; this.style.maxWidth='200px'; this.style.width='auto'; this.style.display='inline-block';"
+                         style="width: 100%; height: 100%; object-fit: contain; border-radius: 10px; display: block;">
+                    ${creditHtml}
+                </div>
+            `;
+
+            // パンくずリストの施設名も更新
+            const breadcrumbSpot = document.querySelector('.breadcrumb li:last-child');
+            if (breadcrumbSpot) {
+                breadcrumbSpot.textContent = spot.spot_name;
+            }
+
+            // 口コミを読み込む
+            await loadReviews();
+        } else {
+            alert('施設が見つかりませんでした');
+        }
+    } catch (error) {
+        console.error('施設情報の取得に失敗しました:', error);
+        alert('施設情報の取得に失敗しました');
+    }
+}
+
+// HTMLの特殊文字をエスケープ（XSS対策）
+function escapeHtml(text) {
+    if (!text) return '';
+    const map = {
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#039;'
+    };
+    return text.toString().replace(/[&<>"']/g, m => map[m]);
+}
+
+// 口コミをAPIから取得して表示
+async function loadReviews() {
+    if (!currentSpotId) return;
+
+    // ログイン状態を確認（削除ボタン表示のため）
+    loadUserFromStorage();
+
+    try {
+        const reviews = await apiClient.getReviews(currentSpotId);
+        const reviewsList = document.querySelector('.reviews-list');
+
+        // 既存の口コミをクリア（サンプル口コミを削除）
+        reviewsList.innerHTML = '';
+
+        if (reviews.length === 0) {
+            reviewsList.innerHTML = '<p style="text-align: center; color: #999;">まだ口コミがありません。最初の口コミを投稿してください！</p>';
+            return;
         }
 
-        .breadcrumb ul {
-            list-style: none;
-            display: flex;
-            gap: 10px;
-            align-items: center;
+        // 口コミを表示
+        reviews.forEach(review => {
+            const reviewDate = new Date(review.created_at);
+            const dateStr = `${reviewDate.getFullYear()}年${reviewDate.getMonth() + 1}月${reviewDate.getDate()}日`;
+
+            // 画像がある場合は画像HTMLを追加（クリックで拡大表示）
+            const photoHtml = review.photo_filename
+                ? `<div style="margin-top: 15px;">
+                       <img src="assets/images/reviews/${review.photo_filename}"
+                            alt="口コミ画像"
+                            onclick="showImageModal('assets/images/reviews/${review.photo_filename}')"
+                            style="max-width: 100%; max-height: 250px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); cursor: pointer;">
+                   </div>`
+                : '';
+
+            // 自分の口コミの場合、削除ボタンを表示
+            const deleteButtonHtml = (currentUser && Number(review.user_id) === Number(currentUser.user_id))
+                ? `<button onclick="deleteReview(${review.review_id})"
+                           style="margin-top: 10px; padding: 8px 16px; background: #dc3545; color: white; border: none; border-radius: 5px; cursor: pointer;">
+                       削除
+                   </button>`
+                : '';
+
+            // ユーザーが入力した値は、HTMLとして解釈されないようにエスケープする
+            const reviewHtml = `
+                <div class="review-item" data-review-id="${review.review_id}">
+                    <div class="review-header">
+                        <span class="reviewer-name">${escapeHtml(review.user_name)}</span>
+                        <span class="review-date">${dateStr}</span>
+                    </div>
+                    <div class="review-rating">${'★'.repeat(review.rating)}${'☆'.repeat(5 - review.rating)}</div>
+                    <div class="review-text">${escapeHtml(review.review_content)}</div>
+                    ${photoHtml}
+                    ${deleteButtonHtml}
+                </div>
+            `;
+            reviewsList.insertAdjacentHTML('beforeend', reviewHtml);
+        });
+    } catch (error) {
+        console.error('口コミの取得に失敗しました:', error);
+    }
+}
+
+// ログイン処理
+async function handleLogin() {
+    const userId = prompt('ユーザーIDを入力してください（例: 4）:');
+    const password = prompt('パスワードを入力してください:');
+
+    if (!userId || !password) {
+        alert('ユーザーIDとパスワードを入力してください');
+        return;
+    }
+
+    try {
+        const result = await apiClient.authenticateUser(userId, password);
+
+        if (result.success) {
+            isLoggedIn = true;
+            currentUser = result.user;
+
+            // ローカルストレージに保存
+            localStorage.setItem('currentUser', JSON.stringify(currentUser));
+
+            document.getElementById('loginNotice').style.display = 'none';
+            document.getElementById('reviewForm').style.display = 'block';
+            document.getElementById('reviewerName').value = currentUser.name;
+            document.getElementById('reviewerName').readOnly = true;
+
+            alert(`${currentUser.name}さんとしてログインしました`);
+        } else {
+            alert('ログインに失敗しました: ' + (result.message || 'ユーザーIDまたはパスワードが正しくありません'));
+        }
+    } catch (error) {
+        console.error('ログインエラー:', error);
+        alert('ログインに失敗しました');
+    }
+}
+
+// 星評価設定
+function setRating(rating) {
+    currentRating = rating;
+    document.getElementById('ratingValue').value = rating;
+
+    const stars = document.querySelectorAll('.star');
+    stars.forEach((star, index) => {
+        if (index < rating) {
+            star.classList.add('active');
+        } else {
+            star.classList.remove('active');
+        }
+    });
+}
+
+// 口コミ投稿
+async function submitReview(event) {
+    event.preventDefault();
+
+    // ログイン状態を再確認（ページ読み込み時にチェックしていないため）
+    loadUserFromStorage();
+
+    if (!isLoggedIn || !currentUser) {
+        alert('口コミを投稿するにはログインが必要です');
+        return;
+    }
+
+    const rating = document.getElementById('ratingValue').value;
+    const text = document.getElementById('reviewText').value;
+    const photoInput = document.getElementById('reviewPhoto');
+    const photo = photoInput.files[0];
+
+    // バグ: 星評価0のチェックがコメントアウトされている
+    // if (rating === '0') {
+    //     alert('評価を選択してください');
+    //     return;
+    // }
+
+    // バグ: 口コミ内容の空チェックがコメントアウトされている
+    // if (!text.trim()) {
+    //     alert('口コミ内容を入力してください');
+    //     return;
+    // }
+
+    // 既存口コミの有無をチェック
+    try {
+        const existingReviews = await apiClient.getReviews(currentSpotId);
+        const userReview = existingReviews.find(r => Number(r.user_id) === Number(currentUser.user_id));
+        if (userReview) {
+            alert('この施設には既に口コミを投稿済みです。1つの施設につき1つの口コミのみ投稿できます。');
+            return;
+        }
+    } catch (error) {
+        console.error('既存口コミの確認エラー:', error);
+    }
+
+    try {
+        let result;
+
+        if (photo) {
+            // 画像がある場合はFormDataで送信
+            const formData = new FormData();
+            formData.append('user_id', currentUser.user_id);
+            formData.append('spot_id', currentSpotId);
+            formData.append('review_content', text);
+            formData.append('rating', rating);
+            formData.append('photo', photo);
+
+            const response = await fetch('http://127.0.0.1:3001/api/reviews', {
+                method: 'POST',
+                body: formData
+            });
+            result = await response.json();
+        } else {
+            // 画像がない場合は従来通りJSON形式で送信
+            result = await apiClient.postReview(
+                currentUser.user_id,
+                currentSpotId,
+                text,
+                parseInt(rating)
+            );
         }
 
-        .breadcrumb li::after {
-            content: ">";
-            margin-left: 10px;
-            color: #999;
-        }
+        if (result.success) {
+            // フォームをリセット
+            document.getElementById('reviewText').value = '';
+            photoInput.value = '';
+            setRating(0);
 
-        .breadcrumb li:last-child::after {
-            content: "";
-        }
+            alert('口コミを投稿しました');
 
-        .breadcrumb a {
-            color: #4a7c59;
-            text-decoration: none;
+            // 口コミ一覧を再読み込み
+            await loadReviews();
+            // 施設詳細も再読み込み（評価が更新されるため）
+            await loadSpotDetails();
+        } else {
+            alert('口コミの投稿に失敗しました: ' + (result.error || ''));
         }
+    } catch (error) {
+        console.error('口コミ投稿エラー:', error);
+        alert('口コミの投稿に失敗しました');
+    }
+}
 
-        .breadcrumb a:hover {
-            text-decoration: underline;
+// 口コミ削除
+async function deleteReview(reviewId) {
+    if (!currentUser) {
+        alert('口コミを削除するにはログインが必要です');
+        return;
+    }
+
+    if (!confirm('この口コミを削除しますか？')) {
+        return;
+    }
+
+    try {
+        const result = await apiClient.deleteReview(reviewId, currentUser.user_id);
+
+        if (result.success) {
+            alert('口コミを削除しました');
+            // 口コミ一覧を再読み込み
+            await loadReviews();
+            // 施設詳細も再読み込み（評価が更新されるため）
+            await loadSpotDetails();
+        } else {
+            alert('口コミの削除に失敗しました: ' + (result.error || ''));
         }
+    } catch (error) {
+        console.error('口コミ削除エラー:', error);
+        alert('口コミの削除に失敗しました');
+    }
+}
 
-        .detail-container {
-            padding: 40px 0;
-        }
-
-        .detail-header {
-            background: white;
-            padding: 30px;
-            border-radius: 10px;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
-            margin-bottom: 30px;
-        }
-
-        .detail-title {
-            font-size: 2.5rem;
-            color: #2c5f2d;
-            margin-bottom: 20px;
-        }
-
-        .detail-info-grid {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 40px;
-            margin-bottom: 40px;
-        }
-
-        .detail-image {
+// 画像を拡大表示するモーダル
+function showImageModal(imageSrc) {
+    // モーダルHTML
+    const modalHtml = `
+        <div id="imageModal" style="
+            position: fixed;
+            top: 0;
+            left: 0;
             width: 100%;
-            min-height: 400px;
-            background: #ddd;
-            border-radius: 10px;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.9);
             display: flex;
-            align-items: flex-start;
+            align-items: center;
             justify-content: center;
-            color: #999;
-            font-size: 1.2rem;
-            padding: 0;
-        }
-
-        .detail-info {
-            background: white;
-            padding: 30px;
-            border-radius: 10px;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
-        }
-
-        .info-table {
-            width: 100%;
-            margin-bottom: 20px;
-        }
-
-        .info-table tr {
-            border-bottom: 1px solid #eee;
-        }
-
-        .info-table th {
-            text-align: left;
-            padding: 12px 0;
-            color: #666;
-            width: 120px;
-            font-weight: normal;
-        }
-
-        .info-table td {
-            padding: 12px 0;
-        }
-
-        .google-maps-link {
-            color: #4285f4;
-            text-decoration: none;
-            display: inline-flex;
-            align-items: center;
-            gap: 5px;
-        }
-
-        .google-maps-link:hover {
-            text-decoration: underline;
-        }
-
-        .description-section {
-            background: white;
-            padding: 30px;
-            border-radius: 10px;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
-            margin-bottom: 30px;
-        }
-
-        .description-section h2 {
-            color: #2c5f2d;
-            margin-bottom: 20px;
-            font-size: 1.8rem;
-        }
-
-        .description-text {
-            line-height: 1.8;
-            color: #333;
-        }
-
-        .review-section {
-            background: white;
-            padding: 30px;
-            border-radius: 10px;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
-        }
-
-        .review-section h2 {
-            color: #2c5f2d;
-            margin-bottom: 30px;
-            font-size: 1.8rem;
-        }
-
-        .review-form {
-            background: #f9f9f9;
-            padding: 25px;
-            border-radius: 8px;
-            margin-bottom: 40px;
-            border: 2px dashed #4a7c59;
-        }
-
-        .review-form h3 {
-            color: #2c5f2d;
-            margin-bottom: 20px;
-        }
-
-        .form-group {
-            margin-bottom: 20px;
-        }
-
-        .form-group label {
-            display: block;
-            margin-bottom: 8px;
-            color: #333;
-            font-weight: bold;
-        }
-
-        .form-group input,
-        .form-group textarea,
-        .form-group select {
-            width: 100%;
-            padding: 10px;
-            border: 1px solid #ddd;
-            border-radius: 5px;
-            font-size: 1rem;
-        }
-
-        .form-group textarea {
-            resize: vertical;
-            min-height: 100px;
-        }
-
-        .rating-input {
-            display: flex;
-            gap: 10px;
-            align-items: center;
-        }
-
-        .star-rating {
-            display: flex;
-            gap: 5px;
-        }
-
-        .star {
-            font-size: 1.5rem;
-            color: #ddd;
+            z-index: 9999;
             cursor: pointer;
-            transition: color 0.2s;
-        }
-
-        .star:hover,
-        .star.active {
-            color: #ffd700;
-        }
-
-        .submit-btn {
-            padding: 12px 30px;
-            background: #ff6b35;
-            color: white;
-            border: none;
-            border-radius: 5px;
-            cursor: pointer;
-            font-size: 1rem;
-            font-weight: bold;
-            transition: background 0.3s;
-        }
-
-        .submit-btn:hover {
-            background: #e55a2b;
-        }
-
-        .login-notice {
-            text-align: center;
-            padding: 20px;
-            background: #fff3cd;
-            border-radius: 8px;
-            color: #856404;
-            margin-bottom: 30px;
-        }
-
-        .login-notice a {
-            color: #ff6b35;
-            text-decoration: none;
-            font-weight: bold;
-        }
-
-        .reviews-list {
-            display: grid;
-            gap: 20px;
-        }
-
-        .review-item {
-            padding: 20px;
-            background: #f9f9f9;
-            border-radius: 8px;
-            border-left: 4px solid #4a7c59;
-        }
-
-        .review-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 15px;
-        }
-
-        .reviewer-name {
-            font-weight: bold;
-            color: #2c5f2d;
-        }
-
-        .review-date {
-            color: #999;
-            font-size: 0.9rem;
-        }
-
-        .review-rating {
-            color: #ffd700;
-            margin-bottom: 10px;
-        }
-
-        .review-text {
-            line-height: 1.6;
-            color: #333;
-        }
-
-        @media (max-width: 768px) {
-            .detail-info-grid {
-                grid-template-columns: 1fr;
-            }
-
-            .detail-title {
-                font-size: 1.8rem;
-            }
-        }
-    </style>
-</head>
-<body>
-    <header>
-        <div class="container">
-            <div class="header-content">
-                <div class="logo">🏫 キャンパスライフNAVI</div>
-                <nav>
-                    <ul>
-                        <li><a href="index.html">ホーム</a></li>
-                        <li><a href="spots.html">施設</a></li>
-                        <li><a href="classrooms.html">教室</a></li>
-                        <li><a href="cafeteria.html">食堂</a></li>
-                        <li><a href="events.html">年間行事</a></li>
-                        <li><a href="map.html">校内マップ</a></li>
-                    </ul>
-                </nav>
-            </div>
+        " onclick="closeImageModal()">
+            <img src="${imageSrc}"
+                 alt="拡大画像"
+                 style="max-width: 90%; max-height: 90%; border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.5);">
         </div>
-    </header>
+    `;
 
-    <div class="breadcrumb">
-        <div class="container">
-            <ul>
-                <li><a href="index.html">ホーム</a></li>
-                <li><a href="spots.html">施設</a></li>
-                <li>図書室</li>
-            </ul>
-        </div>
-    </div>
+    document.body.insertAdjacentHTML('beforeend', modalHtml);
+}
 
-    <div class="container detail-container">
-        <div class="detail-header">
-            <h1 class="detail-title" id="spotTitle">図書室</h1>
-            <div id="spotRating" style="color: #ffd700; font-size: 1.2rem; margin-top: 10px;"></div>
-        </div>
+// モーダルを閉じる
+function closeImageModal() {
+    const modal = document.getElementById('imageModal');
+    if (modal) {
+        modal.remove();
+    }
+}
 
-        <div class="detail-info-grid">
-            <div class="detail-image" id="spotImage">図書室の画像</div>
+// バグ: Escキーでモーダルを閉じる機能がコメントアウトされている
+// document.addEventListener('keydown', (e) => {
+//     if (e.key === 'Escape') {
+//         closeImageModal();
+//     }
+// });
 
-            <div class="detail-info">
-                <table class="info-table">
-                    <tr>
-                        <th>場所</th>
-                        <td id="spotAddress">3号館 2階</td>
-                    </tr>
-                    <tr>
-                        <th>行き方</th>
-                        <td id="spotAccess">正面玄関から3号館の階段で2階へ</td>
-                    </tr>
-                    <tr>
-                        <th>利用時間</th>
-                        <td id="spotHours">9:00-19:00（土曜は17:00まで）</td>
-                    </tr>
-                    <tr>
-                        <th>利用条件</th>
-                        <td id="spotPrice">在校生は無料（学生証が必要）</td>
-                    </tr>
-                    <tr>
-                        <th>校内の案内</th>
-                        <td>
-                            <a href="spots.html" target="_blank" class="google-maps-link" id="spotMapLink">
-                                📍 施設一覧で場所を確かめる
-                            </a>
-                        </td>
-                    </tr>
-                </table>
-            </div>
-        </div>
-
-        <div class="description-section">
-            <h2>概要</h2>
-            <div class="description-text" id="spotDescription">
-                <p>専門書と資格試験の問題集がそろう図書室です。閲覧席は私語禁止で、集中して学びたいときに向いています。</p>
-                <p>グループ用の学習スペースは予約制で、話し合いながら課題を進められます。</p>
-                <p>本の貸し出しは学生証で行います。探している本が見つからないときは、カウンターの司書に声をかけてください。</p>
-                <p>試験前は席が埋まりやすいので、午前中の利用がおすすめです。</p>
-            </div>
-        </div>
-
-        <div class="review-section">
-            <h2>口コミ</h2>
-
-            <div id="reviewFormArea">
-                <div class="login-notice" id="loginNotice">
-                    口コミを投稿するには<a href="#" onclick="handleLogin()">ログイン</a>が必要です
-                </div>
-
-                <div class="review-form" id="reviewForm" style="display: none;">
-                    <h3>口コミを投稿する</h3>
-                    <form onsubmit="submitReview(event)">
-                        <div class="form-group">
-                            <label for="reviewerName">お名前</label>
-                            <input type="text" id="reviewerName" required>
-                        </div>
-
-                        <div class="form-group">
-                            <label>評価</label>
-                            <div class="rating-input">
-                                <div class="star-rating">
-                                    <span class="star" onclick="setRating(1)">★</span>
-                                    <span class="star" onclick="setRating(2)">★</span>
-                                    <span class="star" onclick="setRating(3)">★</span>
-                                    <span class="star" onclick="setRating(4)">★</span>
-                                    <span class="star" onclick="setRating(5)">★</span>
-                                </div>
-                                <input type="hidden" id="ratingValue" value="0" required>
-                            </div>
-                        </div>
-
-                        <div class="form-group">
-                            <label for="reviewText">口コミ内容</label>
-                            <textarea id="reviewText" required placeholder="利用した感想を教えてください"></textarea>
-                        </div>
-
-                        <div class="form-group">
-                            <label for="reviewPhoto">写真（任意）</label>
-                            <input type="file" id="reviewPhoto" accept="image/*">
-                            <small style="color: #666; display: block; margin-top: 5px;">JPG, PNG, GIF形式の画像を1枚添付できます（最大5MB）</small>
-                        </div>
-
-                        <button type="submit" class="submit-btn">投稿する</button>
-                    </form>
-                </div>
-            </div>
-
-            <div class="reviews-list">
-                <div class="review-item">
-                    <div class="review-header">
-                        <span class="reviewer-name">在校生A</span>
-                        <span class="review-date">2026年12月1日</span>
-                    </div>
-                    <div class="review-rating">★★★★★</div>
-                    <div class="review-text">
-                        資格試験の問題集が年度ごとにそろっていて助かります。閲覧席は静かで、試験前はいつもここで勉強しています。司書の方も親切です。
-                    </div>
-                </div>
-
-                <div class="review-item">
-                    <div class="review-header">
-                        <span class="reviewer-name">在校生B</span>
-                        <span class="review-date">2026年11月28日</span>
-                    </div>
-                    <div class="review-rating">★★★★☆</div>
-                    <div class="review-text">
-                        初めて利用しましたが、思っていたより本の種類が多かったです。グループ用の学習スペースも予約して使えました。ただ、試験前は席が埋まりやすいです。
-                    </div>
-                </div>
-
-                <div class="review-item">
-                    <div class="review-header">
-                        <span class="reviewer-name">卒業生C</span>
-                        <span class="review-date">2026年11月20日</span>
-                    </div>
-                    <div class="review-rating">★★★★★</div>
-                    <div class="review-text">
-                        在学中は毎日のように通いました。窓ぎわの席が明るくて気に入っていました。専門書をじっくり読める落ち着いた場所です。
-                    </div>
-                </div>
-
-                <div class="review-item">
-                    <div class="review-header">
-                        <span class="reviewer-name">テストユーザー</span>
-                        <span class="review-date">2026年11月15日</span>
-                    </div>
-                    <div class="review-rating">★★★★☆</div>
-                    <div class="review-text">
-                        授業でわからなかった所を調べるのに便利です。貸し出しの手続きも学生証だけで簡単でした。校内でいちばん集中できる場所だと思います。
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <footer>
-        <div class="container">
-            <div class="footer-content">
-                <div class="footer-section">
-                    <h3>施設案内</h3>
-                    <ul>
-                        <li><a href="spots.html">施設</a></li>
-                        <li><a href="classrooms.html">教室案内</a></li>
-                        <li><a href="cafeteria.html">食堂・購買</a></li>
-                        <li><a href="clubs.html">サークル</a></li>
-                    </ul>
-                </div>
-                <div class="footer-section">
-                    <h3>校内の案内</h3>
-                    <ul>
-                        <li><a href="map.html">校内マップ</a></li>
-                        <li><a href="timetable.html">時間割</a></li>
-                        <li><a href="bicycle.html">駐輪場の使い方</a></li>
-                        <li><a href="floor.html">フロアガイド</a></li>
-                    </ul>
-                </div>
-                <div class="footer-section">
-                    <h3>お役立ち情報</h3>
-                    <ul>
-                        <li><a href="calendar.html">学年暦</a></li>
-                        <li><a href="emergency.html">緊急時の連絡先</a></li>
-                        <li><a href="wifi.html">校内Wi-Fi</a></li>
-                        <li><a href="credits.html">画像クレジット</a></li>
-                        <li><a href="contact.html">お問い合わせ</a></li>
-                    </ul>
-                </div>
-            </div>
-            <div class="footer-bottom">
-                <p>&copy; 2026 ドット情報専門学校 キャンパスライフNAVI. All rights reserved.</p>
-            </div>
-        </div>
-    </footer>
-
-    <script src="spot-detail.js"></script>
-</body>
-</html>
+// ページ読み込み時に実行
+window.addEventListener('load', loadSpotDetails);
