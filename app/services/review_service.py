@@ -13,18 +13,14 @@ class ReviewService:
 
     def get_reviews_by_spot(self, spot_id):
         """施設の口コミを取得"""
-        # N+1クエリ問題
-        # 口コミを取得後、ループ内で各口コミのユーザー名を取得している
-        # 口コミが100件あれば、1回（口コミ取得）+ 100回（ユーザー名取得）= 101回のクエリ
-        from repositories.user_repository import UserRepository
-        user_repo = UserRepository()
-
+        # repository側でJOINにより口コミとユーザー名を一度に取得済み
+        # （ループ内でのユーザー名取得 = N+1クエリ問題を解消）
         reviews = self.review_repo.find_by_spot_id(spot_id)
 
-        # 各口コミにユーザー名を追加（N+1問題発生）
+        # ユーザー名が取得できなかった場合のフォールバック
         for review in reviews:
-            user = user_repo.find_by_id(review['user_id'])
-            review['user_name'] = user['name'] if user else '不明'
+            if not review.get('user_name'):
+                review['user_name'] = '不明'
 
         return reviews
 
