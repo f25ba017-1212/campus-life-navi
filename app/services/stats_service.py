@@ -1,33 +1,43 @@
 """
 統計データのビジネスロジックを担当
 """
-from repositories.stats_repository import StatsRepository
+import time
 
-# バグ: キャッシュ機構がないため、ページアクセス毎に全データを取得して遅い
-# 修正方法: flask-cachingを使うか、簡易的なメモリキャッシュを実装する
+from repositories.stats_repository import StatsRepository
 
 class StatsService:
     """統計データのビジネスロジック"""
 
     def __init__(self):
         self.repository = StatsRepository()
+        self.cache = {}
+        self.cache_timeout = 300  # 5分
 
     def get_summary(self):
         """基本統計情報を取得"""
+        now = time.time()
+        if 'summary' in self.cache:
+            cached_data, cached_time = self.cache['summary']
+            if now - cached_time < self.cache_timeout:
+                return cached_data
+
         summary = self.repository.fetch_summary()
         if not summary:
             # データ取得失敗時のデフォルト値
-            return {
+            result = {
                 'total_spots': 0,
                 'total_reviews': 0,
                 'total_users': 0,
                 'total_events': 0,
                 'avg_rating_overall': 0
             }
+        else:
+            # バグ: NULLチェックをせずにround()を実行するとエラーになる
+            summary['avg_rating_overall'] = round(summary['avg_rating_overall'], 1)
+            result = summary
 
-        # バグ: NULLチェックをせずにround()を実行するとエラーになる
-        summary['avg_rating_overall'] = round(summary['avg_rating_overall'], 1)
-        return summary
+        self.cache['summary'] = (result, now)
+        return result
 
     def get_spots_by_area(self, area_filter=None):
         """棟別施設数を取得"""
