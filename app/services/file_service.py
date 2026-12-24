@@ -7,15 +7,20 @@ from config import Config
 class FileService:
     """ファイルアップロードに関するビジネスロジック"""
 
+    # 許可する画像形式のマジックナンバー（ファイルの先頭バイト）
+    IMAGE_SIGNATURES = (
+        b'\xff\xd8\xff',       # JPEG
+        b'\x89PNG\r\n\x1a\n',  # PNG
+        b'GIF87a',             # GIF
+        b'GIF89a',             # GIF
+    )
+
     def validate_image(self, file):
         """画像ファイルのバリデーション"""
         if not file or not file.filename:
             return None
 
-        # ファイル拡張子偽装対策不足
-        # ファイル名の拡張子だけチェックしている（.phpを.jpgにリネームすれば通過する）
-        # 本来はMIMEタイプやマジックナンバー（ファイルの先頭バイト）で実際のファイル種別を確認すべき
-        # ファイル形式チェック
+        # ファイル形式チェック（拡張子）
         file_ext = os.path.splitext(file.filename)[1].lower()
         if file_ext not in Config.ALLOWED_EXTENSIONS:
             return 'jpg, jpeg, png, gifのみ対応しています'
@@ -27,6 +32,12 @@ class FileService:
 
         if file_size > Config.MAX_CONTENT_LENGTH:
             return '画像ファイルは5MB以下にしてください'
+
+        # ファイル内容チェック（拡張子の偽装対策として、先頭のマジックナンバーを確認する）
+        header = file.read(8)
+        file.seek(0)  # 後で保存するため、読み取り位置を先頭に戻す
+        if not header.startswith(self.IMAGE_SIGNATURES):
+            return '画像ファイルではありません'
 
         return None
 
