@@ -14,6 +14,19 @@ async function loadEventsFromDatabase() {
     }
 }
 
+// HTMLの特殊文字をエスケープ（XSS対策）
+function escapeHtml(text) {
+    if (!text) return '';
+    const map = {
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#039;'
+    };
+    return text.toString().replace(/[&<>"']/g, m => map[m]);
+}
+
 // 行事を表示
 function displayEvents(events) {
     const eventsGrid = document.getElementById('eventsGrid');
@@ -54,20 +67,20 @@ function displayEvents(events) {
         };
         const areaDisplay = areaNames[event.area] || event.area;
 
-        // XSS脆弱性（event_nameをエスケープせずにHTMLに挿入）
+        // データベースの値は、HTMLとして解釈されないようにエスケープする
         eventElement.innerHTML = `
             <div class="event-date-box">
                 <div class="event-month">${month}月</div>
                 <div class="event-day">${day}</div>
             </div>
             <div class="event-info">
-                <h3>${event.event_name}</h3>
+                <h3>${escapeHtml(event.event_name)}</h3>
                 <div class="event-meta">
-                    <span class="event-location">📍 ${event.location}</span>
-                    <span class="event-area">${areaDisplay}</span>
-                    <span class="event-category">${event.category}</span>
+                    <span class="event-location">📍 ${escapeHtml(event.location)}</span>
+                    <span class="event-area">${escapeHtml(areaDisplay)}</span>
+                    <span class="event-category">${escapeHtml(event.category)}</span>
                 </div>
-                <p class="event-description">${event.description}</p>
+                <p class="event-description">${escapeHtml(event.description)}</p>
             </div>
         `;
 
