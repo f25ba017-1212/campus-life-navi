@@ -387,5 +387,5 @@ function closeImageModal() {
 //     }
 // });
 
-// ページ読み込み時に実行
+// ページ読み込み時に実
 window.addEventListener('load', loadSpotDetails);
